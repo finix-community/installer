@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
 import configparser
+import glob
 import json
 import libcalamares
 import os
@@ -35,13 +35,19 @@ cfghead = """# finix system configuration
   services.sysklogd.enable = true;
   services.polkit.enable = true;
   services.chrony.enable = true;
-  services.bluetooth.enable = true;
 
   programs.sudo.enable = true;
   programs.bash.enable = true;
-  hardware.graphics.enable = true;
+
+"""
+
+cfggraphics = """  hardware.graphics.enable = true;
   fonts.fontconfig.enable = true;
   fonts.enableDefaultPackages = true;
+
+"""
+
+cfgbluetooth = """  services.bluetooth.enable = true;
 
 """
 
@@ -75,15 +81,18 @@ cfgelogind = """  # plasma needs elogind, elogind needs the udev database
 
 """
 
-cfgnet = """  # network: dhcpcd + iwd (iwctl for wifi)
+cfgnet = """  # network
   services.dhcpcd.enable = true;
   services.dhcpcd.extraArgs = [ "--noipv6rs" ];
-  services.iwd.enable = true;
   programs.resolvconf.enable = true;
   programs.resolvconf.settings.name_servers_append = [ "1.1.1.1" "1.0.0.1" ];
   programs.resolvconf.settings.resolv_conf_options = [ "timeout:2" "attempts:2" ];
   programs.resolvconf.settings.libc_restart = "true";
   networking.hostName = "@@hostname@@";
+
+"""
+
+cfgwifi = """  services.iwd.enable = true;
 
 """
 
@@ -174,6 +183,7 @@ cfgbootefi = """  # bootloader
   programs.limine.efiSupport = true;
   programs.limine.settings.editor_enabled = true;
   programs.limine.settings.wallpaper = [ ];
+  programs.limine.maxGenerations = @@maxgens@@;
   boot.loader.efi.canTouchEfiVariables = true;
 
 """
@@ -183,10 +193,15 @@ cfgbootbios = """  # bootloader
   programs.limine.biosSupport = true;
   programs.limine.biosDevice = "@@bootdev@@";
   programs.limine.settings.wallpaper = [ ];
+  programs.limine.maxGenerations = @@maxgens@@;
 
 """
 
 cfgbootnone = """  programs.limine.enable = false;
+
+"""
+
+cfgefimount = """  boot.loader.efi.efiSysMountPoint = "@@efimount@@";
 
 """
 
@@ -241,7 +256,7 @@ cfgpkgs = """  environment.systemPackages = with pkgs; [
     ''))
     fastfetch
     (writeShellScriptBin "neofetch" ''
-      exec env distro="finix $(uname -m)" ${hyfetch}/bin/neowofetch --ascii_distro nixos --ascii_colors 1 8 1 8 1 8 "$@"
+      exec ${fastfetch}/bin/fastfetch "$@"
     '')
   ];
 
@@ -315,8 +330,8 @@ cfgflaketemplate = """{
 """
 
 BASE_MODULES = [
-    "nix-daemon", "chronyd", "bluetooth", "openssh", "sysklogd", "limine",
-    "sudo", "polkit", "getty", "bash", "dhcpcd", "iwd",
+    "nix-daemon", "chronyd", "openssh", "sysklogd", "limine",
+    "sudo", "polkit", "getty", "bash", "dhcpcd",
 ]
 
 
@@ -367,6 +382,10 @@ def parse_desktop_selection(raw_choice, warn=None):
 
 def flake_modules(needs):
     mods = list(BASE_MODULES)
+    if needs.get("wifi"):
+        mods.append("iwd")
+    if needs.get("bluetooth"):
+        mods.append("bluetooth")
     if not needs["console_only"]:
         mods.append("regreet")
     if needs["audio"]:
@@ -455,7 +474,51 @@ def detect_gpu_vendors():
     return vendors
 
 
-def build_hardware_drivers(cpu_vendor, gpu_vendors, allow_unfree):
+def detect_wireless():
+    found = {
+        "wifi": bool(glob.glob("/sys/class/ieee80211/*")),
+        "bluetooth": bool(glob.glob("/sys/class/bluetooth/hci*")),
+    }
+    aliases = set()
+    for path in glob.glob("/sys/bus/*/devices/*/modalias"):
+        try:
+            with open(path) as f:
+                aliases.add(f.read().strip())
+        except OSError:
+            pass
+    aliases.discard("")
+    try:
+        mods = set()
+        for alias in aliases:
+            r = subprocess.run(["modprobe", "-R", alias], capture_output=True, text=True)
+            mods.update(r.stdout.split())
+        paths = ""
+        if mods:
+            paths = subprocess.run(
+                ["modinfo", "-F", "filename"] + sorted(mods), capture_output=True, text=True
+            ).stdout
+    except OSError:
+        return {"wifi": True, "bluetooth": True}
+    found["wifi"] = found["wifi"] or "/drivers/net/wireless/" in paths
+    found["bluetooth"] = found["bluetooth"] or "/drivers/bluetooth/" in paths
+    return found
+
+
+def find_boot_mount(root, efi):
+    root = root.rstrip("/")
+    fat = set()
+    with open("/proc/self/mounts") as f:
+        for line in f:
+            fields = line.split()
+            if len(fields) > 2 and fields[2] in ("vfat", "msdos"):
+                fat.add(fields[1])
+    for mp in ("/boot/efi", "/efi", "/boot") if efi else ("/boot",):
+        if root + mp in fat:
+            return mp
+    return None
+
+
+def build_hardware_drivers(cpu_vendor, gpu_vendors, allow_unfree, graphics=True):
     out = "  # hardware\n"
     if cpu_vendor == "intel":
         out += "  hardware.cpu.intel.updateMicrocode = true;\n"
@@ -467,7 +530,7 @@ def build_hardware_drivers(cpu_vendor, gpu_vendors, allow_unfree):
         if not allow_unfree:
             out += "  # (the proprietary driver also needs allowUnfree in flake.nix)\n"
         out += "  # hardware.nvidia.enable = true;\n"
-    if "0x8086" in gpu_vendors:
+    if graphics and "0x8086" in gpu_vendors:
         out += (
             "  hardware.graphics.extraPackages = with pkgs; [\n"
             "    intel-media-driver\n"
@@ -475,17 +538,13 @@ def build_hardware_drivers(cpu_vendor, gpu_vendors, allow_unfree):
             "  ];\n"
         )
 
-    kms = []
     if "0x8086" in gpu_vendors:
-        kms.append("i915")
-    if "0x1002" in gpu_vendors:
-        kms.append("amdgpu")
-    if "0x10de" in gpu_vendors:
-        kms.append("nouveau")
-    if kms:
+        out += '  boot.initrd.kernelModules = [ "i915" ];\n'
+    late = [m for v, m in (("0x1002", "amdgpu"), ("0x10de", "nouveau")) if v in gpu_vendors]
+    if late:
         out += (
-            "  boot.initrd.kernelModules = [ "
-            + " ".join('"%s"' % m for m in kms)
+            "  boot.kernelModules = [ "
+            + " ".join('"%s"' % m for m in late)
             + " ];\n"
         )
     return out + "\n"
@@ -618,7 +677,6 @@ in
   };
 
   config = lib.mkIf cfg.enable {
-    # kwin needs /tmp/.X11-unix to exist before it starts xwayland
     finit.tmpfiles.rules = [
       "D! /tmp/.X11-unix  1777 root root"
       "z  /tmp/.X11-unix"
@@ -800,7 +858,6 @@ _COMPOSITORS = {
     },
 }
 
-# waits for the compositor's wayland socket, then exports WAYLAND_DISPLAY
 _WAIT_SOCKET = (
     '    sock=""\n'
     '    i=0\n'
@@ -1085,7 +1142,6 @@ _NVWM_NIX_LET = """  nvwm = pkgs.stdenv.mkDerivation {
   '';
 """
 
-# no "--" in the X11 Exec lines: startx takes it as its own separator
 _NVWM_NIX_DESKTOP = """    (pkgs.writeTextDir "share/xsessions/nvwm.desktop" ''
       [Desktop Entry]
       Name=NVWM
@@ -1494,7 +1550,6 @@ def _finix_stmt_key(stmt):
 
 
 def finixify_hardware_config(hardware_config):
-    """keep only the options finix defines, add firmware"""
     first_open = hardware_config.find("{")
     if first_open == -1:
         return hardware_config
@@ -1554,8 +1609,6 @@ _RES_PROGRESS = 105
 
 
 class NixProgress:
-    """progress from nix --log-format internal-json"""
-
     def __init__(self):
         self._builds_done = 0
         self._builds_expected = 0
@@ -1725,41 +1778,46 @@ def run():
     if "rescue" in [x.strip() for x in debug_choice]:
         cfg += cfgemergency
 
-    boot_is_partition = False
     for part in gs.value("partitions"):
         if part["claimed"] is True and part["fsName"] in ("luks", "luks2"):
             libcalamares.utils.warning(
                 "LUKS partition {} detected: encrypted installs are not "
                 "supported by the finix installer yet".format(part.get("device"))
             )
-        if part["mountPoint"] == "/boot":
-            boot_is_partition = True
 
-    if fw_type == "efi" and boot_is_partition:
-        try:
-            st = os.statvfs(os.path.join(root_mount_point, "boot"))
-            boot_free_mib = st.f_bavail * st.f_frsize // (1024 * 1024)
-        except OSError as e:
-            libcalamares.utils.warning("could not stat target /boot: {}".format(e))
-        else:
-            if boot_free_mib < 96:
-                return (
-                    _("EFI partition is too small"),
-                    _(
-                        "The EFI system partition mounted at /boot has only "
-                        "{} MiB free, but finix needs at least ~96 MiB there "
-                        "for the kernel and initrd of one system generation "
-                        "(1 GiB total is recommended so several generations "
-                        "fit). Please go back to partitioning and enlarge "
-                        "the EFI partition."
-                    ).format(boot_free_mib),
-                )
-            elif boot_free_mib < 300:
-                libcalamares.utils.warning(
-                    "target /boot has only {} MiB free; each finix "
-                    "generation needs ~55 MiB, so rebuilds may fill it "
-                    "quickly (1 GiB recommended)".format(boot_free_mib)
-                )
+    if fw_type == "efi" or bootdev != "nodev":
+        boot_mount = find_boot_mount(root_mount_point, fw_type == "efi")
+        if boot_mount is None:
+            return (
+                _("No FAT boot partition"),
+                _(
+                    "finix boots with Limine, which needs a FAT32 partition "
+                    "mounted at {}. Choose \"Erase disk\", or create that "
+                    "partition in manual partitioning, then run the installer "
+                    "again."
+                ).format("/boot, /boot/efi or /efi" if fw_type == "efi" else "/boot"),
+            )
+        if boot_mount != "/boot":
+            cfg += cfgefimount
+            catenate(variables, "efimount", boot_mount)
+        st = os.statvfs(root_mount_point.rstrip("/") + boot_mount)
+        boot_free_mib = st.f_bavail * st.f_frsize // (1024 * 1024)
+        if boot_free_mib < 96:
+            return (
+                _("Boot partition is too small"),
+                _(
+                    "The FAT partition mounted at {} has only {} MiB free, "
+                    "but finix needs at least 96 MiB there for its kernel "
+                    "and initrd (1 GiB is recommended). Enlarge it, then "
+                    "run the installer again."
+                ).format(boot_mount, boot_free_mib),
+            )
+        if boot_free_mib < 300:
+            libcalamares.utils.warning(
+                "{} has only {} MiB free, so few boot generations "
+                "will be kept".format(boot_mount, boot_free_mib)
+            )
+        catenate(variables, "maxgens", str(max(1, min(10, boot_free_mib // 64 - 1))))
 
     libcalamares.job.setprogress(0.03)
 
@@ -1767,6 +1825,7 @@ def run():
         gs.value("packagechooser_packagechooser") or "",
         warn=libcalamares.utils.warning,
     )
+    needs.update(detect_wireless())
 
     build_cores = 0
     try:
@@ -1788,6 +1847,10 @@ def run():
 
     cfg += cfgelogind if needs["elogind"] else cfgseatd
     cfg += cfgnet
+    if needs["wifi"]:
+        cfg += cfgwifi
+    if needs["bluetooth"]:
+        cfg += cfgbluetooth
     catenate(variables, "hostname", gs.value("hostname") or "finix")
 
     if gs.value("locationRegion") is not None and gs.value("locationZone") is not None:
@@ -1815,7 +1878,7 @@ def run():
     cfg += "\n"
 
     if not needs["console_only"]:
-        cfg += cfggreet
+        cfg += cfggraphics + cfggreet
     if needs["audio"]:
         cfg += cfgaudio
 
@@ -1903,7 +1966,9 @@ def run():
 
     free = not gs.value("nixos_allow_unfree")
 
-    cfg += build_hardware_drivers(detect_cpu_vendor(), detect_gpu_vendors(), not free)
+    cfg += build_hardware_drivers(
+        detect_cpu_vendor(), detect_gpu_vendors(), not free, not needs["console_only"]
+    )
 
     cfg += cfgpkgs
     catenate(variables, "guipkgs", "" if needs["console_only"] else cfgguipkgs)
@@ -2061,7 +2126,6 @@ def run():
             PLASMA_NIX.replace("@@wallpaper@@", etcdir + "/wallpaper.png"),
         )
 
-    # a path flake must be a git repo, or writing flake.lock changes its hash
     nixosDir = os.path.join(root_mount_point, etcrel)
     try:
         subprocess.check_output(["git", "init", "-q", nixosDir], stderr=subprocess.STDOUT)
@@ -2106,7 +2170,6 @@ def run():
                     "swapon {} skipped: {}".format(part.get("device"), e.output)
                 )
 
-    # build scratch on the target disk, not in the live image's RAM
     build_scratch = os.path.join(root_mount_point, "var/tmp/finix-installer-build")
     build_dir_bound = False
     try:
@@ -2128,7 +2191,6 @@ def run():
     proxyEnv = generateProxyStrings()
     if not proxyEnv:
         proxyEnv = ["env"]
-    # a host-side TMPDIR would leak into the target chroot
     proxyEnv.append("TMPDIR=/tmp")
     nixosInstallCmd.extend(proxyEnv)
     nixosInstallCmd.extend(

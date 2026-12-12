@@ -16,19 +16,16 @@
   services.sysklogd.enable = true;
   services.polkit.enable = true;
   services.chrony.enable = true;
-  services.bluetooth.enable = true;
 
   programs.sudo.enable = true;
   programs.bash.enable = true;
-  hardware.graphics.enable = true;
-  fonts.fontconfig.enable = true;
-  fonts.enableDefaultPackages = true;
 
   # bootloader
   programs.limine.enable = true;
   programs.limine.efiSupport = true;
   programs.limine.settings.editor_enabled = true;
   programs.limine.settings.wallpaper = [ ];
+  programs.limine.maxGenerations = 10;
   boot.loader.efi.canTouchEfiVariables = true;
 
   # low-RAM machine: one build at a time
@@ -38,18 +35,25 @@
   services.mdevd.enable = true;
   services.seatd.enable = true;
 
-  # network: dhcpcd + iwd (iwctl for wifi)
+  # network
   services.dhcpcd.enable = true;
   services.dhcpcd.extraArgs = [ "--noipv6rs" ];
-  services.iwd.enable = true;
   programs.resolvconf.enable = true;
   programs.resolvconf.settings.name_servers_append = [ "1.1.1.1" "1.0.0.1" ];
   programs.resolvconf.settings.resolv_conf_options = [ "timeout:2" "attempts:2" ];
   programs.resolvconf.settings.libc_restart = "true";
   networking.hostName = "finix";
 
+  services.iwd.enable = true;
+
+  services.bluetooth.enable = true;
+
   time.timeZone = "Europe/Bucharest";
   i18n.defaultLocale = "en_US.UTF-8";
+
+  hardware.graphics.enable = true;
+  fonts.fontconfig.enable = true;
+  fonts.enableDefaultPackages = true;
 
   # login
   programs.regreet.enable = true;
@@ -102,7 +106,7 @@
     ''))
     fastfetch
     (writeShellScriptBin "neofetch" ''
-      exec env distro="finix $(uname -m)" ${hyfetch}/bin/neowofetch --ascii_distro nixos --ascii_colors 1 8 1 8 1 8 "$@"
+      exec ${fastfetch}/bin/fastfetch "$@"
     '')
   ];
 

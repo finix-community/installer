@@ -62,7 +62,6 @@ in
   };
 
   config = lib.mkIf cfg.enable {
-    # kwin needs /tmp/.X11-unix to exist before it starts xwayland
     finit.tmpfiles.rules = [
       "D! /tmp/.X11-unix  1777 root root"
       "z  /tmp/.X11-unix"

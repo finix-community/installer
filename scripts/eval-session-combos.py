@@ -1,7 +1,4 @@
 #!/usr/bin/env python3
-# evaluates the flake the installer generates, one desktop selection at a time:
-#   python3 scripts/eval-session-combos.py            # every combo
-#   python3 scripts/eval-session-combos.py sway niri  # only these
 import os
 import re
 import shutil
@@ -64,12 +61,14 @@ def base_config(needs):
 
 def write_combo(raw, workdir):
     selected, needs = main.parse_desktop_selection(raw)
+    needs["wifi"] = needs["bluetooth"] = True
     flavor, cfg = base_config(needs)
     src = os.path.join(REPO, "iso", flavor)
 
     if needs["console_only"]:
         cfg = cfg.replace(main.cfggreet.replace("@@etcdir@@", "/etc/finix"), "")
         cfg = cfg.replace(main.cfgaudio, "")
+        cfg = cfg.replace(main.cfggraphics, "")
     enables = "".join("  {} = true;\n".format(opt) for opt in needs["opts"])
     idx = cfg.rstrip().rfind("\n}")
     cfg = cfg[:idx] + "\n" + enables + cfg[idx:]

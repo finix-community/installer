@@ -1,7 +1,4 @@
 #!/usr/bin/env python3
-# regenerates iso/everything-*/ from the installer, so the ISO prebuilds the
-# same packages the installer asks for. run after changing main.py:
-#   python3 scripts/render-vendored-sessions.py
 import os
 import sys
 import types
@@ -33,8 +30,9 @@ FLAVORS = {
 def configuration(needs):
     cfg = main.cfghead + main.cfgbootefi + main.cfgnixlowram
     cfg += main.cfgelogind if needs["elogind"] else main.cfgseatd
-    cfg += main.cfgnet + main.cfgtime + main.cfglocale + "\n"
-    cfg += main.cfggreet + main.cfgaudio
+    cfg += main.cfgnet + main.cfgwifi + main.cfgbluetooth
+    cfg += main.cfgtime + main.cfglocale + "\n"
+    cfg += main.cfggraphics + main.cfggreet + main.cfgaudio
     cfg += "  # desktop\n"
     for opt in needs["opts"]:
         cfg += "  {} = true;\n".format(opt)
@@ -46,6 +44,7 @@ def configuration(needs):
         "rebuildcmd": "finix-rebuild",
         "etcdir": "/etc/finix",
         "buildcores": "4",
+        "maxgens": "10",
         "hostname": "finix",
         "timezone": "Europe/Bucharest",
         "LANG": "en_US.UTF-8",
