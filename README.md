@@ -11,14 +11,14 @@ It is a fork of NixOS's `calamares-nixos-extensions`, retargeted at finix.
 ## Download
 
 Pre-built image on the Internet Archive:
-[finix-graphical-install](https://archive.org/details/finix-graphical-install),
-[direct download](https://archive.org/download/finix-graphical-install/finix-graphical-install.iso),
-[torrent](https://archive.org/download/finix-graphical-install/finix-graphical-install_archive.torrent)
+[finix-graphical-install-20261212](https://archive.org/details/finix-graphical-install-20261212),
+[direct download](https://archive.org/download/finix-graphical-install-20261212/finix-graphical-install.iso),
+[torrent](https://archive.org/download/finix-graphical-install-20261212/finix-graphical-install-20261212_archive.torrent)
 (3.6 GB, x86_64, UEFI).
 
 ```sh
 sha256sum finix-graphical-install.iso
-# 26c03d87941979e25b74995b33375cb89c3bdb6998d996cece648c132dd0fcea
+# 767c8de83c698625a9276b288f8504f60544ed38e53ad579f7e041eae51c0ca7
 ```
 
 ## What you get
